@@ -1,0 +1,51 @@
+# Publica uma versao nova do TapaDelay.
+# Como usar: mude a versao em src/App.cs (const Version), faca commit e crie a tag:
+#   git tag v1.0.1 ; git push origin v1.0.1
+# O GitHub compila, roda os testes e cria o Release com o TapaDelay.exe.
+# (Ou crie o Release pelo site com o exe anexado: aqui so confere que compila e passa no teste.)
+# Os apps instalados encontram essa versao sozinhos e se atualizam.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir versao
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'.TrimStart('v')
+          $code = (Select-String -Path src/App.cs -Pattern 'const string Version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $code) { throw "A tag v$tag nao bate com a versao do codigo ($code)" }
+
+      - name: Testar o motor de delay
+        shell: pwsh
+        run: ./tools/teste.ps1
+
+      - name: Compilar
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Release criado pelo site (com o exe anexado na mao): so confere que compila e testa.
+            $assets = gh release view $tag --json assets --jq '.assets[].name'
+            if ($assets -contains 'TapaDelay.exe') { "O release ja tem o TapaDelay.exe."; exit 0 }
+            gh release upload $tag dist/TapaDelay.exe
+          } else {
+            gh release create $tag dist/TapaDelay.exe --title "TapaDelay $tag" --generate-notes
+          }
