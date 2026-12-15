@@ -100,6 +100,7 @@
     if (name === 'atalhos') renderHotkeys();
     if (name === 'ajustes') renderSettings(true);
     if (name === 'painel') requestAnimationFrame(moveSeg);
+    tourPageShown(name);
   }
   function moveNav() {
     var a = $('.nav-item.active'), ind = $('#navInd');
@@ -490,6 +491,324 @@
     });
   }
 
+  // ---------- Conferencia do OBS ----------
+  var obsPrev = {};
+  function encName(e) {
+    // nomes do OBS: Avancado (obs_nvenc_h264_tex, h265_texture_amf, obs_qsv11_av1...)
+    // e Simples (nvenc, amd_hevc, qsv_av1...)
+    e = (e || '').toLowerCase();
+    if (!e) return 'x264 (processador) H.264';
+    var codec = /hevc|h265/.test(e) ? 'HEVC' : /av1/.test(e) ? 'AV1' : 'H.264';
+    var who = /nvenc/.test(e) ? 'NVIDIA NVENC' : /amd|amf/.test(e) ? 'AMD' : /qsv/.test(e) ? 'Intel QuickSync' :
+      /x264/.test(e) ? 'x264 (processador)' : /svt|aom/.test(e) ? 'processador' : /apple|vt_/.test(e) ? 'Apple' : e;
+    return who + ' ' + codec;
+  }
+  function setRow(id, state, text) {
+    var r = $('#' + id);
+    var was = obsPrev[id];
+    r.classList.toggle('ok', state === 'ok');
+    r.classList.toggle('bad', state === 'bad');
+    if (state === 'ok' && was && was !== 'ok') { r.classList.remove('pop'); void r.offsetWidth; r.classList.add('pop'); }
+    obsPrev[id] = state;
+    setText($('.oc-d', r), text);
+  }
+  function renderObs(st) {
+    var o = st.obs;
+    if (!o) return;
+    var live = st.input.state !== 'waiting';
+    if (!o.found) {
+      ['ocServer', 'ocKey', 'ocKeyint', 'ocCodec', 'ocMulti'].forEach(function (id) { setRow(id, '', '—'); });
+      setText($('#ocSub'), 'Não achei o OBS neste PC. Faça os passos abaixo na mão.');
+      $('#ocBadge').className = 'badge'; setText($('#ocBadge'), 'NÃO ACHEI');
+      $('#ocConfigure').style.display = 'none'; $('#ocUndo').style.display = 'none'; setText($('#ocHint'), '');
+      $('#obsCheck').classList.remove('all-ok');
+      return;
+    }
+    setRow('ocServer', o.serverOk ? 'ok' : 'bad', o.serverOk ? 'A live vai do OBS pro TapaDelay' : (o.service ? 'Hoje o OBS manda direto pra ' + o.service : o.server && /^rtmp/i.test(o.server) ? 'Hoje o OBS manda direto pra ' + o.server.replace(/^rtmps?:\/\//, '') : 'Ainda não configurado'));
+    if (o.keyInApp) setRow('ocKey', o.keyOk ? 'ok' : 'bad', o.keyOk ? 'Salva aqui no TapaDelay, em Plataformas' : 'Cole a chave em Plataformas → Twitch e salve');
+    else setRow('ocKey', o.keyOk ? 'ok' : 'bad', o.keyOk ? 'Colocada no OBS (fica só lá)' : (o.keySet ? 'Não parece ser da Twitch (ela começa com live_)' : 'Cole a chave da Twitch no OBS, em Transmissão'));
+    setRow('ocKeyint', o.keyintOk ? 'ok' : 'bad', o.keyintOk ? (/advanced/i.test(o.mode) ? 'Certo: 2 s' : 'Modo Simples: o OBS já usa 2 s') : 'Hoje: ' + (o.keyintSec ? o.keyintSec + ' s' : 'automático') + '. Troque pra 2 em Saída');
+    setRow('ocCodec', o.codecOk ? 'ok' : 'bad', o.codecOk ? encName(o.encoder) : encName(o.encoder) + ': troque pra H.264 em Saída');
+    setRow('ocMulti', o.multitrack ? 'bad' : 'ok', o.multitrack ? 'Desmarque em Transmissão → Vídeo multifaixa' : 'Certo');
+    var all = o.serverOk && o.keyOk && o.keyintOk && o.codecOk && !o.multitrack;
+    var fixable = !o.serverOk || !o.keyintOk || o.multitrack;
+    $('#obsCheck').classList.toggle('all-ok', all);
+    $('#ocBadge').className = 'badge ' + (all ? 'ok' : 'warn');
+    setText($('#ocBadge'), all ? 'TUDO CERTO' : 'FALTA AJUSTAR');
+    setText($('#ocSub'), (o.running ? 'OBS aberto' : 'OBS fechado') + ' · perfil “' + o.profile + '”');
+    var btn = $('#ocConfigure'), lbl;
+    btn.style.display = '';
+    if (!fixable) { lbl = all ? 'Tudo configurado' : 'Falta só a chave, no OBS'; btn.disabled = true; }
+    else if (live) { lbl = 'Termine a live pra configurar'; btn.disabled = true; }
+    else if (o.running) { lbl = 'Feche o OBS pra eu configurar'; btn.disabled = true; }
+    else { lbl = 'Configurar o OBS pra mim'; btn.disabled = false; }
+    if (!btn.classList.contains('busy')) swapText($('#ocConfigureLabel'), lbl);
+    setText($('#ocHint'), fixable && o.running && !live ? 'O OBS precisa estar fechado, senão ele desfaz a mudança ao fechar.' : '');
+    $('#ocUndo').style.display = o.canUndo && !o.running && !live ? '' : 'none';
+  }
+  $('#ocConfigure').addEventListener('click', function () {
+    var b = this;
+    b.classList.add('busy');
+    setText($('#ocConfigureLabel'), 'Configurando…');
+    post('/api/obs/configure').then(function () { setTimeout(function () { b.classList.remove('busy'); }, 400); });
+  });
+  $('#ocUndo').addEventListener('click', function () { post('/api/obs/undo'); });
+  // Configuracoes: restaurar o OBS de antes do TapaDelay (clique duplo de confirmacao)
+  var restoreArm = 0;
+  $('#obsRestore').addEventListener('click', function () {
+    var b = this;
+    if (Date.now() - restoreArm > 4000) {
+      restoreArm = Date.now();
+      b.classList.add('danger');
+      swapText($('.btn-label', b), 'Clique de novo pra confirmar');
+      setTimeout(function () { if (Date.now() - restoreArm >= 4000) { b.classList.remove('danger'); swapText($('.btn-label', b), 'Restaurar'); } }, 4100);
+      return;
+    }
+    restoreArm = 0;
+    b.classList.remove('danger');
+    swapText($('.btn-label', b), 'Restaurar');
+    post('/api/obs/restore');
+  });
+  function renderRestore(st) {
+    var o = st.obs || {}, live = st.input.state !== 'waiting', b = $('#obsRestore'), d = $('#obsRestoreText');
+    var msg;
+    if (!o.canUndo) { msg = 'O TapaDelay ainda não mexeu no seu OBS.'; b.disabled = true; }
+    else if (live) { msg = 'Termine a live pra restaurar.'; b.disabled = true; }
+    else if (o.running) { msg = 'Feche o OBS pra restaurar (senão ele desfaz ao fechar).'; b.disabled = true; }
+    else { msg = 'Volta o servidor, a chave, o quadro-chave e o vídeo multifaixa pra como eram antes do TapaDelay mexer.'; b.disabled = false; }
+    setText(d, msg);
+  }
+
+  // ---------- Tutorial ----------
+  var TOTAL = 5;
+  var TOUR = [null,
+    { nav: 'conectar', navLabel: 'Conectar ao OBS', target: '#obsCheck', title: 'Conecte o OBS',
+      text: function (o) {
+        if (!o.found) return 'Não achei o OBS neste PC. No OBS, em <b>Configurações → Transmissão</b>, escolha <b>Personalizado…</b> e cole o servidor que está mais abaixo.';
+        if (o.running) return 'Feche o OBS e clique em <b>Configurar o OBS pra mim</b>. Ou, com ele aberto, vá em <b>Configurações → Transmissão</b>, escolha <b>Personalizado…</b> e cole o servidor que está mais abaixo.';
+        return 'Clique em <b>Configurar o OBS pra mim</b>. Eu ajusto o servidor e o quadro-chave e mantenho a sua chave.';
+      },
+      done: function (o) { return o.serverOk; }, wait: 'Esperando o OBS ficar certo…', ok: 'OBS conectado!' },
+    { nav: 'conectar', navLabel: 'Conectar ao OBS', target: '#ocKey', title: 'Sua chave da Twitch',
+      text: function (o) {
+        if (o.keyInApp) return 'Você escolheu guardar a chave aqui no TapaDelay. Em <b>Plataformas → Twitch</b>, cole a chave e clique em <b>Salvar</b>. Ela fica em <b>dashboard.twitch.tv → Configurações → Transmissão</b>.';
+        return (o.keySet ? 'A chave que está no OBS não parece ser da Twitch. ' : '') +
+          'No OBS, em <b>Configurações → Transmissão</b>, cole a sua chave em <b>Chave de transmissão</b> e clique em Aplicar. Ela fica em <b>dashboard.twitch.tv → Configurações → Transmissão</b> e começa com <b>live_</b>.';
+      },
+      done: function (o) { return o.keyOk; }, wait: 'Esperando a chave aparecer no OBS…', ok: 'Chave no lugar!' },
+    { nav: 'conectar', navLabel: 'Conectar ao OBS', target: '#ocKeyint', title: 'Quadro-chave de 2 s',
+      text: function () { return 'Deixa a troca de delay suave. No OBS: <b>Configurações → Saída → Intervalo de quadro-chave: 2</b>. Ou feche o OBS e use <b>Configurar o OBS pra mim</b>.'; },
+      done: function (o) { return o.keyintOk; }, wait: 'Esperando o OBS…', ok: 'Quadro-chave certo!' },
+    { nav: 'plataformas', navLabel: 'Plataformas', target: '#platList', title: 'Onde a live vai passar',
+      text: function () { return 'A <b>Twitch</b> já está pronta, usando a chave do OBS. Quer transmitir também na Kick, no YouTube ou em outro lugar?'; },
+      choices: [['Só a Twitch', 'next'], ['Também em outras', 'others']] },
+    { nav: 'conectar', navLabel: 'Conectar ao OBS', target: '#dockStep', title: 'Painel dentro do OBS',
+      text: function () { return 'Opcional: no OBS, em <b>Docks → Docks personalizados de navegador</b>, crie o dock <b>TapaDelay</b> com esta URL. Aí você controla o delay sem sair do OBS.'; },
+      optional: true }
+  ];
+  var T = { on: false, i: 0, phase: '', completing: false, key: '', others: false };
+
+  function curPage() { var a = $('.page.active'); return a ? a.getAttribute('data-page') : ''; }
+  function saveStep(i, done) { var b = { step: i }; if (done != null) b.done = done; post('/api/tutorial', b); if (S) S.tutorial = { step: i, done: !!done }; }
+
+  function tourStart(i) {
+    if (isDock) return;
+    $('#welcome').classList.remove('show');
+    T.on = true; T.completing = false; T.others = false; T.key = '';
+    $('#tour').classList.add('show');
+    tourGo(i);
+    requestAnimationFrame(tourLoop);
+  }
+  function tourStop() {
+    T.on = false;
+    $('#tour').classList.remove('show');
+    renderFirstSteps();
+  }
+  function tourGo(i) {
+    if (i > TOTAL) { tourFinish(); return; }
+    T.i = i; T.completing = false; T.others = false;
+    saveStep(i);
+    var s = TOUR[i];
+    T.phase = s.nav && curPage() !== s.nav ? 'nav' : 'target';
+    if (T.phase === 'target') revealTarget();
+    renderTip(true);
+  }
+  function revealTarget() {
+    var el = $(TOUR[T.i].target);
+    if (el) {
+      var r = el.getBoundingClientRect();
+      if (r.top < 60 || r.bottom > window.innerHeight - 20) el.scrollIntoView({ block: r.height > window.innerHeight * .6 ? 'start' : 'center', behavior: 'smooth' });
+    }
+  }
+  function tourPageShown(name) {
+    if (!T.on || T.phase !== 'nav') return;
+    if (TOUR[T.i].nav === name) {
+      T.phase = 'target';
+      setTimeout(function () { revealTarget(); renderTip(true); }, 320);
+    }
+  }
+  function tourNext() { tourGo(T.i + 1); }
+
+  function renderTip(enter) {
+    var s = TOUR[T.i], o = (S && S.obs) || {};
+    setText($('#ttStep'), 'Passo ' + T.i + ' de ' + TOTAL + (s.optional ? ' · opcional' : ''));
+    $('#ttBar').style.width = ((T.i - 1) / TOTAL * 100) + '%';
+    var acts = $('#ttActions');
+    acts.innerHTML = '';
+    $('#ttDone').classList.remove('show');
+    if (T.phase === 'nav') {
+      setText($('#ttTitle'), s.title);
+      $('#ttText').innerHTML = 'Clique em <b>' + s.navLabel + '</b>, aqui no menu.';
+      $('#ttWait').classList.remove('show');
+    } else {
+      setText($('#ttTitle'), s.title);
+      $('#ttText').innerHTML = T.others ? 'Ative a plataforma, cole o servidor e a chave e clique em <b>Salvar</b>. Quando terminar, clique em Continuar.' : s.text(o);
+      var waiting = !!s.done && !(o && s.done(o));
+      $('#ttWait').classList.toggle('show', waiting);
+      setText($('#ttWaitText'), s.wait || '');
+      if (s.choices && !T.others) s.choices.forEach(function (c, k) { addAct(c[0], k === 0 ? 'primary' : '', function () { if (c[1] === 'next') tourNext(); else { T.others = true; renderTip(false); } }); });
+      else if (s.done) addAct(o.found ? 'Pular este passo' : 'Já fiz', 'ghost sm', tourNext);
+      else addAct('Continuar', 'primary', tourNext);
+      if (s.optional) addAct('Pular', 'ghost sm', tourNext);
+    }
+    if (enter) { var tip = $('#tourTip'); tip.classList.remove('enter'); void tip.offsetWidth; tip.classList.add('enter'); }
+    T.key = '';
+  }
+  function addAct(label, cls, fn) {
+    var b = document.createElement('button');
+    b.className = 'btn sm ' + cls;
+    b.textContent = label;
+    b.addEventListener('click', fn);
+    $('#ttActions').appendChild(b);
+  }
+
+  // o holofote acompanha o elemento (rola, anima, muda de tamanho)
+  function tourLoop() {
+    if (!T.on) return;
+    tourLayout();
+    requestAnimationFrame(tourLoop);
+  }
+  function tourLayout() {
+    var tour = $('#tour'), spot = $('#tourSpot'), tip = $('#tourTip'), block = $('#tourBlock');
+    if (isDock) { tour.classList.remove('show'); return; }
+    tour.classList.add('show');
+    var s = TOUR[T.i];
+    var el = T.phase === 'nav' ? $('.nav-item[data-page="' + s.nav + '"]') : $(s.target);
+    var vw = window.innerWidth, vh = window.innerHeight, pad = 8;
+    var x, y, w, h, center = false;
+    if (el && el.offsetParent) {
+      var r = el.getBoundingClientRect();
+      x = r.left - pad; y = Math.max(8, r.top - pad); w = r.width + pad * 2;
+      h = Math.min(r.bottom + pad, vh - 8) - y;
+      if (h < 30) center = true;
+    } else center = true;
+    if (center) { x = vw / 2; y = vh / 2; w = 0; h = 0; }
+    var tw = tip.offsetWidth, th = tip.offsetHeight, tx, ty;
+    if (center) { tx = (vw - tw) / 2; ty = (vh - th) / 2; }
+    else if (x + w + 16 + tw < vw - 12) { tx = x + w + 16; ty = Math.min(Math.max(12, y), vh - th - 12); }
+    else if (y + h + 14 + th < vh - 12) { ty = y + h + 14; tx = Math.min(Math.max(12, x), vw - tw - 12); }
+    else if (y - 14 - th > 12) { ty = y - 14 - th; tx = Math.min(Math.max(12, x), vw - tw - 12); }
+    else { tx = vw - tw - 18; ty = vh - th - 18; }
+    var key = [x, y, w, h, tx, ty].map(Math.round).join(',');
+    if (key === T.key) return;
+    T.key = key;
+    spot.classList.toggle('center', center);
+    spot.style.left = x + 'px'; spot.style.top = y + 'px'; spot.style.width = w + 'px'; spot.style.height = h + 'px';
+    tip.style.left = tx + 'px'; tip.style.top = ty + 'px';
+    // bloqueia cliques fora do destaque (o buraco deixa clicar no que importa)
+    var x2 = x + w, y2 = y + h;
+    block.style.clipPath = center ? 'none' : 'polygon(0 0, 0 100%, ' + x + 'px 100%, ' + x + 'px ' + y + 'px, ' + x2 + 'px ' + y + 'px, ' + x2 + 'px ' + y2 + 'px, ' + x + 'px ' + y2 + 'px, ' + x + 'px 100%, 100% 100%, 100% 0)';
+  }
+
+  function tourOnState(st, first) {
+    renderFirstSteps();
+    if (first && st.tutorial && !st.tutorial.done && st.tutorial.step === 0 && !isDock) setTimeout(function () { $('#welcome').classList.add('show'); }, 500);
+    if (!T.on || T.phase !== 'target' || T.completing) return;
+    var s = TOUR[T.i];
+    if (!s.done) return;
+    if (s.done(st.obs || {})) {
+      T.completing = true;
+      $('#ttWait').classList.remove('show');
+      setText($('#ttDoneText'), s.ok);
+      $('#ttDone').classList.add('show');
+      $('#ttBar').style.width = (T.i / TOTAL * 100) + '%';
+      setTimeout(function () { if (T.on && T.completing) tourNext(); }, 1300);
+    } else if (T.i === 1 || T.i === 2 || T.i === 3) {
+      // o texto muda se o OBS abrir/fechar
+      var t = s.text(st.obs || {});
+      if ($('#ttText').innerHTML !== t && !T.others) $('#ttText').innerHTML = t;
+    }
+  }
+
+  function tourFinish() {
+    T.on = false;
+    $('#tour').classList.remove('show');
+    saveStep(TOTAL + 1);
+    $('#fAutostart').checked = !!(S && S.autostart);
+    $('#finale').classList.add('show');
+    showPage('painel');
+    confetti();
+  }
+  $('#fDone').addEventListener('click', function () {
+    var a = $('#fAutostart').checked;
+    if (S && a !== !!S.autostart) post('/api/settings', { autostart: a });
+    saveStep(TOTAL + 1, true);
+    $('#finale').classList.remove('show');
+    renderFirstSteps();
+  });
+
+  function renderFirstSteps() {
+    var tu = S && S.tutorial, card = $('#firstSteps');
+    var show = tu && !tu.done && !T.on && tu.step >= 1 && !$('#welcome').classList.contains('show') && !$('#finale').classList.contains('show');
+    card.style.display = show ? '' : 'none';
+    $('.side').classList.toggle('has-fs', !!show);
+    if (!show) return;
+    var doneN = Math.min(TOTAL, Math.max(0, tu.step - 1));
+    setText($('#fsCount'), doneN + '/' + TOTAL);
+    $('#fsBar').style.width = (doneN / TOTAL * 100) + '%';
+  }
+  $('#firstSteps').addEventListener('click', function () { tourStart(Math.max(1, Math.min(TOTAL, S.tutorial.step))); });
+  $('#wStart').addEventListener('click', function () { tourStart(1); });
+  $('#wSkip').addEventListener('click', function () { $('#welcome').classList.remove('show'); saveStep(1); setTimeout(renderFirstSteps, 50); });
+  $('#ttClose').addEventListener('click', tourStop);
+  $('#tourAgain').addEventListener('click', function () {
+    post('/api/tutorial', { reset: true });
+    if (S) S.tutorial = { step: 0, done: false };
+    showPage('painel');
+    $('#welcome').classList.add('show');
+    renderFirstSteps();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (T.on) tourStop();
+    else if ($('#welcome').classList.contains('show')) $('#wSkip').click();
+  });
+
+  // confete lavanda no fim
+  function confetti() {
+    var c = $('#confetti'), ctx = c.getContext('2d');
+    var W = c.width = window.innerWidth, H = c.height = window.innerHeight;
+    var cols = ['#899BFD', '#B3BEFF', '#6F7FE6', '#E3E7FF', '#A8B5FF', '#F2555F'];
+    var ps = [];
+    for (var k = 0; k < 160; k++) {
+      ps.push({ x: W / 2 + (Math.random() - .5) * 120, y: H * .42, vx: (Math.random() - .5) * 14, vy: -Math.random() * 15 - 4,
+        s: 5 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .35, c: cols[k % cols.length] });
+    }
+    var t0 = performance.now();
+    (function frame(now) {
+      var t = now - t0;
+      ctx.clearRect(0, 0, W, H);
+      ps.forEach(function (p) {
+        p.vy += .38; p.vx *= .99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+        ctx.globalAlpha = Math.max(0, 1 - t / 2800);
+        ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2);
+        ctx.restore();
+      });
+      if (t < 2900) requestAnimationFrame(frame); else ctx.clearRect(0, 0, W, H);
+    })(t0);
+  }
+
   // ---------- Estado ----------
   function onState(st) {
     var first = !S;
@@ -509,6 +828,9 @@
     renderDests();
     renderControls();
     renderUpdate();
+    renderObs(st);
+    renderRestore(st);
+    tourOnState(st, first);
     if (!(st.input.state === 'live' || st.input.state === 'draining')) $('#closeModal').classList.remove('show');
   }
 
