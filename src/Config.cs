@@ -28,6 +28,8 @@ namespace TapaDelay
         public int SelectedDelaySec { get; set; }
         public bool Autostart { get; set; }
         public bool FirstRunDone { get; set; }
+        public bool TutorialDone { get; set; }
+        public int TutorialStep { get; set; }
         public bool DisableAutoUpdate { get; set; }
         public List<string> Targets { get; set; }
         public Dictionary<string, string> Hotkeys { get; set; }
