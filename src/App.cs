@@ -16,14 +16,14 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("TapaDelay - by revmpt")]
 [assembly: AssemblyCompany("revmpt")]
 [assembly: AssemblyCopyright("revmpt")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace TapaDelay
 {
     static class Program
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         [STAThread]
         static void Main(string[] args)
@@ -79,6 +79,8 @@ namespace TapaDelay
         long lastUpdateCheck;
         bool installing, exiting, trayTipShown;
         Rectangle? lastBounds;
+        int obsTick;
+        volatile ObsStatus obsStatus = new ObsStatus();
 
         public App(Settings s, bool hidden)
         {
@@ -132,6 +134,8 @@ namespace TapaDelay
             statsTimer.Tick += delegate
             {
                 foreach (var d in engine.Dests) d.UpdateStats();
+                // confere o OBS de tempos em tempos (le arquivos pequenos, nao abre live)
+                if (++obsTick % 2 == 0) obsStatus = ObsConfig.Check(settings.RtmpPort);
                 // atualizacao pronta: instala sozinha quando nao estiver em live
                 if (updater.Status == "ready" && !settings.DisableAutoUpdate && !IsLive) InstallUpdate();
                 // procura versao nova a cada 6 horas
@@ -145,7 +149,8 @@ namespace TapaDelay
                 engine.Notify("ok", "Versão " + updater.Latest + " do TapaDelay baixada." +
                     (engine.SessionActive ? " Ela instala sozinha quando a live acabar." : ""));
             };
-            lastUpdateCheck = Engine.Now - 6 * 3600 * 1000L + 15000; // primeira busca 15 s depois de abrir
+            lastUpdateCheck = Engine.Now - 6 * 3600 * 1000L + 15000;
+            obsStatus = ObsConfig.Check(settings.RtmpPort); // primeira busca 15 s depois de abrir
 
             if (!settings.FirstRunDone)
             {
@@ -447,11 +452,58 @@ namespace TapaDelay
                     if (updater.Status != "ready") return Err("Nenhuma atualização baixada ainda.");
                     ui.Post(delegate { InstallUpdate(); }, null);
                     return Ok();
+                case "/api/obs/configure":
+                {
+                    if (IsLive) return Err("Termine a live antes de mexer no OBS.");
+                    string err;
+                    try { err = ObsConfig.Configure(settings.RtmpPort); }
+                    catch (Exception ex) { err = "Não deu pra configurar o OBS: " + ex.Message; }
+                    obsStatus = ObsConfig.Check(settings.RtmpPort);
+                    if (err != null) return Err(err);
+                    engine.Notify("ok", "OBS configurado! Se a chave da Twitch já estava no OBS, ela foi mantida.");
+                    return Ok();
+                }
+                case "/api/obs/undo":
+                {
+                    string err;
+                    try { err = ObsConfig.Undo(); }
+                    catch (Exception ex) { err = "Não deu pra desfazer: " + ex.Message; }
+                    obsStatus = ObsConfig.Check(settings.RtmpPort);
+                    if (err != null) return Err(err);
+                    engine.Notify("ok", "O OBS voltou a ficar como estava antes.");
+                    return Ok();
+                }
+                case "/api/obs/restore":
+                {
+                    if (IsLive) return Err("Termine a live primeiro.");
+                    string err;
+                    try { err = ObsConfig.Restore(true); }
+                    catch (Exception ex) { err = "Não deu pra restaurar: " + ex.Message; }
+                    obsStatus = ObsConfig.Check(settings.RtmpPort);
+                    if (err != null) return Err(err);
+                    engine.Notify("ok", "Pronto! O OBS voltou a ficar como era antes do TapaDelay.");
+                    return Ok();
+                }
+                case "/api/tutorial":
+                {
+                    int step = Int(b, "step", -1);
+                    if (step >= 0) settings.TutorialStep = step;
+                    var dn = Bool(b, "done"); if (dn.HasValue) settings.TutorialDone = dn.Value;
+                    if (Bool(b, "reset") == true) { settings.TutorialDone = false; settings.TutorialStep = 0; }
+                    SaveSettings();
+                    return Ok();
+                }
                 case "/api/quit": // confirmado no painel ("Fechar mesmo assim")
                     ui.Post(delegate { ExitApp(); }, null);
                     return Ok();
             }
             return null;
+        }
+
+        bool TwitchUsesObsKey()
+        {
+            var p = settings.Platforms.Find(x => x.Id == "twitch");
+            return p != null && p.Enabled && p.UseObsKey;
         }
 
         object BuildState()
@@ -512,6 +564,14 @@ namespace TapaDelay
             foreach (var n in engine.NoticesSince(since))
                 notes.Add(new Dictionary<string, object> { { "id", n.Id }, { "kind", n.Kind }, { "text", n.Text } });
             st["notices"] = notes;
+            var obs = obsStatus.ToJson();
+            var tw = settings.Platforms.Find(x => x.Id == "twitch");
+            bool twAppKey = tw != null && tw.Enabled && !tw.UseObsKey;
+            obs["keyInApp"] = twAppKey;
+            // chave no app: o OBS nao precisa de chave; chave no OBS: tem que parecer da Twitch
+            obs["keyOk"] = twAppKey ? !string.IsNullOrEmpty(tw.KeyEnc) : (obsStatus.KeySet && (obsStatus.KeyLooksTwitch || !TwitchUsesObsKey()));
+            st["obs"] = obs;
+            st["tutorial"] = new Dictionary<string, object> { { "done", settings.TutorialDone }, { "step", settings.TutorialStep } };
             return st;
         }
     }
