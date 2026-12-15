@@ -17,7 +17,7 @@
       <img src="/icon.png" class="logo" alt="">
       <div>
         <div class="brand-name">TapaDelay</div>
-        <div class="brand-sub">by revmpt · v<span data-version>1.0.0</span></div>
+        <div class="brand-sub">by revmpt · v<span data-version>1.1.0</span></div>
       </div>
     </div>
 
@@ -44,6 +44,12 @@
         Configurações
       </button>
     </nav>
+
+    <button class="first-steps" id="firstSteps" style="display:none">
+      <div class="fs-top"><span>Primeiros passos</span><b id="fsCount">0/5</b></div>
+      <div class="fs-bar"><i id="fsBar"></i></div>
+      <div class="fs-go">Continuar o tutorial →</div>
+    </button>
 
     <div class="side-foot">
       <div class="side-status"><span class="dot" id="sideDot"></span><span id="sideText">Aguardando o OBS</span></div>
@@ -112,6 +118,26 @@
       <section class="page" data-page="conectar">
         <h1>Conectar ao OBS</h1>
         <p class="lead">Você só faz isso uma vez. O resto do OBS (cenas, qualidade, bitrate, áudio, gravação e Stream Deck) continua igual.</p>
+        <div class="card obs-check" id="obsCheck">
+          <div class="oc-head">
+            <div class="oc-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="7.6" r="2.4"/><circle cx="8.2" cy="14.2" r="2.4"/><circle cx="15.8" cy="14.2" r="2.4"/></svg></div>
+            <div class="oc-title"><h3>Seu OBS</h3><div class="set-d" id="ocSub">Conferindo…</div></div>
+            <span class="badge" id="ocBadge">—</span>
+          </div>
+          <div class="oc-rows">
+            <div class="oc-row" id="ocServer"><span class="ck"></span><div><b>Servidor do TapaDelay</b><div class="oc-d"></div></div></div>
+            <div class="oc-row" id="ocKey"><span class="ck"></span><div><b>Chave da Twitch</b><div class="oc-d"></div></div></div>
+            <div class="oc-row" id="ocKeyint"><span class="ck"></span><div><b>Quadro-chave de 2 s</b><div class="oc-d"></div></div></div>
+            <div class="oc-row" id="ocCodec"><span class="ck"></span><div><b>Encoder H.264</b><div class="oc-d"></div></div></div>
+            <div class="oc-row" id="ocMulti"><span class="ck"></span><div><b>Vídeo multifaixa desligado</b><div class="oc-d"></div></div></div>
+          </div>
+          <div class="oc-actions">
+            <button class="btn primary" id="ocConfigure"><span class="fill"></span><svg viewBox="0 0 24 24"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z"/><path d="M18.5 15l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z"/></svg><span class="btn-label" id="ocConfigureLabel">Configurar o OBS pra mim</span></button>
+            <button class="btn ghost sm" id="ocUndo" style="display:none">Desfazer</button>
+            <span class="oc-hint" id="ocHint"></span>
+          </div>
+        </div>
+        <div class="section-label">OU FAÇA NA MÃO</div>
         <div class="steps">
           <div class="card step">
             <div class="step-n">1</div>
@@ -126,10 +152,10 @@
             <div class="step-n">2</div>
             <div class="step-body">
               <h3>Quadro-chave</h3>
-              <p><b>Configurações → Saída</b> → <b>Intervalo de quadro-chave: 1 s</b> (ou 2 s). Deixa a troca de delay mais suave. Não precisa mexer em mais nada.</p>
+              <p><b>Configurações → Saída</b> (modo Avançado) → <b>Intervalo de quadro-chave: 2 s</b>. Deixa a troca de delay mais suave. No modo Simples o OBS já usa 2 s.</p>
             </div>
           </div>
-          <div class="card step">
+          <div class="card step" id="dockStep">
             <div class="step-n">3</div>
             <div class="step-body">
               <h3>Painel dentro do OBS (opcional)</h3>
@@ -168,18 +194,69 @@
             <label class="switch"><input type="checkbox" id="autostart"><span></span></label>
           </div>
           <div class="set-row">
+            <div><div class="set-t">Restaurar o OBS</div><div class="set-d" id="obsRestoreText">Volta o OBS pra como era antes do TapaDelay mexer.</div></div>
+            <button class="btn sm" id="obsRestore"><span class="btn-label">Restaurar</span></button>
+          </div>
+          <div class="set-row">
+            <div><div class="set-t">Tutorial</div><div class="set-d">O passo a passo da primeira vez: OBS, plataformas e painel no OBS.</div></div>
+            <button class="btn sm" id="tourAgain">Ver de novo</button>
+          </div>
+          <div class="set-row">
             <div><div class="set-t">Portas</div><div class="set-d">Só mude se outro programa já usar. Precisa abrir o TapaDelay de novo.</div></div>
             <div class="ports"><label>RTMP<input id="rtmpPort" inputmode="numeric" maxlength="5"></label><label>Painel<input id="httpPort" inputmode="numeric" maxlength="5"></label><button class="btn sm" id="savePorts">Salvar</button></div>
           </div>
         </div>
         <div class="card about">
           <img src="/icon.png" class="about-logo" alt="">
-          <div><div class="set-t">TapaDelay <span data-version>1.0.0</span></div><div class="set-d">by revmpt · repassa a live do OBS sem reencodar: mesma qualidade, mesmo bitrate, zero carga no jogo.</div></div>
+          <div><div class="set-t">TapaDelay <span data-version>1.1.0</span></div><div class="set-d">by revmpt · repassa a live do OBS sem reencodar: mesma qualidade, mesmo bitrate, zero carga no jogo.</div></div>
         </div>
       </section>
     </div>
   </main>
 </div>
+
+<!-- tutorial -->
+<div class="welcome" id="welcome">
+  <div class="welcome-card">
+    <div class="w-glow"></div>
+    <img src="/icon.png" class="w-logo" alt="">
+    <h2>Bem-vindo ao TapaDelay</h2>
+    <p>Vamos deixar tudo pronto em 2 minutos. Eu te mostro onde clicar.</p>
+    <div class="w-steps">
+      <div style="--i:0"><span>1</span>Conectar o OBS</div>
+      <div style="--i:1"><span>2</span>Escolher as plataformas</div>
+      <div style="--i:2"><span>3</span>Painel dentro do OBS (opcional)</div>
+    </div>
+    <button class="btn primary xl" id="wStart"><span class="btn-label">Começar</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <button class="btn ghost sm" id="wSkip">Agora não</button>
+  </div>
+</div>
+
+<div class="tour" id="tour">
+  <div class="tour-block" id="tourBlock"></div>
+  <div class="tour-spot" id="tourSpot"><i></i></div>
+  <div class="tour-tip" id="tourTip">
+    <div class="tt-top"><span class="tt-step" id="ttStep">Passo 1 de 6</span><button class="tt-x" id="ttClose" title="Pular o tutorial (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="tt-bar"><i id="ttBar"></i></div>
+    <h3 id="ttTitle"></h3>
+    <p id="ttText"></p>
+    <div class="tt-wait" id="ttWait"><span class="tt-spin"></span><span id="ttWaitText">Esperando…</span></div>
+    <div class="tt-done" id="ttDone"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span id="ttDoneText">Feito!</span></div>
+    <div class="tt-actions" id="ttActions"></div>
+  </div>
+</div>
+
+<div class="welcome final" id="finale">
+  <div class="welcome-card">
+    <div class="w-glow"></div>
+    <div class="f-check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h2>Tudo pronto!</h2>
+    <p>Agora é só clicar em <b>Iniciar transmissão</b> no OBS. O TapaDelay entra junto, sem delay, e você usa <b>Adicionar delay</b> e <b>Tirar delay</b> quando quiser.</p>
+    <label class="f-auto"><span><b>Iniciar com o Windows</b><br><small>Fica pronto no ícone perto do relógio</small></span><span class="switch"><input type="checkbox" id="fAutostart"><span></span></span></label>
+    <button class="btn primary xl" id="fDone"><span class="btn-label">Bora pra live</span></button>
+  </div>
+</div>
+<canvas class="confetti" id="confetti"></canvas>
 
 <!-- aviso ao fechar durante a live -->
 <div class="modal" id="closeModal">
