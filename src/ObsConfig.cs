@@ -190,6 +190,127 @@ namespace TapaDelay
             return st;
         }
 
+        // ---------- Plugins de multistream (Aitum, Multiple RTMP...) ----------
+
+        /// Chave que esta no servico do OBS (a que o OBS manda pro TapaDelay).
+        public static string ObsStreamKey()
+        {
+            try
+            {
+                string name;
+                string dir = ProfileDir(out name);
+                if (dir == null) return "";
+                var svc = ReadJson(Path.Combine(dir, "service.json"));
+                var set = svc != null && svc.ContainsKey("settings") ? svc["settings"] as Dictionary<string, object> : null;
+                return set != null && set.ContainsKey("key") ? Convert.ToString(set["key"]).Trim() : "";
+            }
+            catch (Exception) { return ""; }
+        }
+
+        /// Procura as chaves das plataformas do TapaDelay na configuracao de plugins do OBS.
+        /// Se um plugin tem a mesma chave, ele manda pra mesma plataforma direto do OBS:
+        /// as duas conexoes se derrubam e a live fica reiniciando.
+        /// Nao depende do formato de cada plugin: so procura o texto da chave.
+        /// Devolve "id da plataforma" -> nome do plugin. So le arquivos pequenos.
+        public static Dictionary<string, string> FindKeyConflicts(Dictionary<string, string> keys)
+        {
+            var found = new Dictionary<string, string>();
+            var want = new List<KeyValuePair<string, string>>();
+            foreach (var kv in keys)
+                if (kv.Value != null && kv.Value.Trim().Length >= 12) want.Add(new KeyValuePair<string, string>(kv.Key, kv.Value.Trim()));
+            if (want.Count == 0) return found;
+
+            var files = new List<string>();
+            try
+            {
+                string root = Root;
+                var global = ReadIni(Path.Combine(root, "global.ini"));
+                string loc = Get(global, "Locations", "Configuration");
+                foreach (var baseDir in new[] { root, string.IsNullOrEmpty(loc) ? null : Path.Combine(loc.Replace(@"\\", @"\"), "obs-studio") })
+                {
+                    if (baseDir == null) continue;
+                    string pc = Path.Combine(baseDir, "plugin_config");
+                    if (!Directory.Exists(pc)) continue;
+                    foreach (var d in Directory.GetDirectories(pc))
+                    {
+                        string folder = Path.GetFileName(d).ToLowerInvariant();
+                        // so repassa o que o OBS manda pra ele (LiveDelay): com o OBS mandando
+                        // pro TapaDelay ele fica parado, entao nao disputa a chave
+                        if (folder.Contains("livedelay")) continue;
+                        if (folder.StartsWith("obs-") && !folder.Contains("multi")) continue; // plugins do proprio OBS
+                        if (!Installed(folder)) continue; // config que sobrou de plugin desinstalado
+                        foreach (var f in Directory.GetFiles(d, "*", SearchOption.AllDirectories)) files.Add(f);
+                    }
+                }
+                string name;
+                string prof = ProfileDir(out name);
+                if (prof != null)
+                    foreach (var f in Directory.GetFiles(prof))
+                    {
+                        string fn = Path.GetFileName(f).ToLowerInvariant();
+                        if (fn == "service.json" || fn.EndsWith("encoder.json") || fn == "basic.ini") continue;
+                        files.Add(f);
+                    }
+            }
+            catch (Exception) { }
+
+            foreach (var f in files)
+            {
+                if (found.Count == want.Count) break;
+                try
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext != ".json" && ext != ".ini" && ext != ".txt" && ext != "") continue;
+                    var fi = new FileInfo(f);
+                    if (fi.Length == 0 || fi.Length > 1024 * 1024) continue;
+                    string text = File.ReadAllText(f);
+                    foreach (var w in want)
+                        if (!found.ContainsKey(w.Key) && text.IndexOf(w.Value, StringComparison.Ordinal) >= 0)
+                            found[w.Key] = PluginName(f);
+                }
+                catch (Exception) { }
+            }
+            return found;
+        }
+
+        /// O plugin ainda esta no OBS? (pasta nova de plugins ou a dll antiga)
+        static bool Installed(string folder)
+        {
+            try
+            {
+                var dirs = new List<string>();
+                string dev = Environment.GetEnvironmentVariable("TAPADELAY_OBS_DIR");
+                if (!string.IsNullOrEmpty(dev)) dirs.Add(Path.Combine(dev, "plugins"));
+                else
+                {
+                    dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"obs-studio\plugins"));
+                    dirs.Add(Path.Combine(Root, "plugins"));
+                    string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                    dirs.Add(Path.Combine(pf, @"obs-studio\obs-plugins\64bit"));
+                }
+                foreach (var d in dirs)
+                {
+                    if (!Directory.Exists(d)) continue;
+                    if (Directory.Exists(Path.Combine(d, folder)) || File.Exists(Path.Combine(d, folder + ".dll"))) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
+        static string PluginName(string file)
+        {
+            string p = file.Replace('/', '\\').ToLowerInvariant();
+            int i = p.IndexOf(@"\plugin_config\", StringComparison.Ordinal);
+            string folder = i >= 0 ? p.Substring(i + 15).Split('\\')[0] : Path.GetFileNameWithoutExtension(p);
+            if (folder.Contains("aitum") && folder.Contains("multi")) return "Aitum Multistream";
+            if (folder.Contains("vertical")) return "Aitum Vertical";
+            if (folder.Contains("multi-rtmp") || folder.Contains("multi_rtmp")) return "Multiple RTMP outputs";
+            if (folder.Contains("streamelements")) return "StreamElements";
+            if (folder.Contains("aitum")) return "Aitum";
+            return "o plugin “" + folder + "”";
+        }
+
         /// Configura o OBS pra mandar a live pro TapaDelay. O OBS precisa estar fechado.
         /// Guarda uma copia de tudo que muda, pra dar pra desfazer.
         public static string Configure(int rtmpPort)

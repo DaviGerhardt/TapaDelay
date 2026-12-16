@@ -308,21 +308,14 @@ namespace TapaDelay
             if (u.Query.Length > 0) app += u.Query;
             string tcUrl = url.Trim().TrimEnd('/');
 
-            var tcp = new TcpClient();
-            tcp.NoDelay = true;
-            tcp.SendBufferSize = 4 << 20;
-            var ar = tcp.BeginConnect(u.Host, port, null, null);
-            if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) { tcp.Close(); throw new IOException("Tempo esgotado ao conectar em " + u.Host); }
-            tcp.EndConnect(ar);
-            tcp.SendTimeout = 20000;
-            tcp.ReceiveTimeout = timeoutMs;
-
-            Stream s = tcp.GetStream();
-            if (tls)
+            TcpClient tcp;
+            Stream s;
+            try { s = Open(u.Host, port, tls, true, timeoutMs, out tcp); }
+            catch (Exception ex)
             {
-                var ssl = new SslStream(s, false);
-                ssl.AuthenticateAsClient(u.Host, null, SslProtocols.Tls12 | (SslProtocols)12288 /* TLS 1.3 */, true);
-                s = ssl;
+                // Windows 10 nao tem TLS 1.3 e as vezes recusa o pedido inteiro: tenta so com TLS 1.2
+                if (!tls || ex is TimeoutException || ex is SocketException || ex.InnerException is SocketException) throw;
+                s = Open(u.Host, port, true, false, timeoutMs, out tcp);
             }
             var c = new RtmpConn(tcp, s);
             try
@@ -354,6 +347,28 @@ namespace TapaDelay
                 c.Dispose();
                 throw;
             }
+        }
+
+        static Stream Open(string host, int port, bool tls, bool tls13, int timeoutMs, out TcpClient tcp)
+        {
+            tcp = new TcpClient();
+            tcp.NoDelay = true;
+            tcp.SendBufferSize = 4 << 20;
+            var ar = tcp.BeginConnect(host, port, null, null);
+            if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) { tcp.Close(); throw new TimeoutException("Tempo esgotado ao conectar em " + host); }
+            tcp.EndConnect(ar);
+            tcp.SendTimeout = 20000;
+            tcp.ReceiveTimeout = timeoutMs;
+            Stream s = tcp.GetStream();
+            if (!tls) return s;
+            try
+            {
+                var ssl = new SslStream(s, false);
+                var proto = tls13 ? SslProtocols.Tls12 | (SslProtocols)12288 /* TLS 1.3 */ : SslProtocols.Tls12;
+                ssl.AuthenticateAsClient(host, null, proto, true);
+                return ssl;
+            }
+            catch { tcp.Close(); throw; }
         }
 
         List<object> WaitResult(double txn, string what)

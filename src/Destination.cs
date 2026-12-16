@@ -21,6 +21,11 @@ namespace TapaDelay
         public volatile string State = "off";
         public volatile string StateText = "Desligado";
         public long LiveSince;
+        // conexao que cai logo depois de entrar no ar, varias vezes: quase sempre
+        // e outra coisa usando a mesma chave (plugin de multistream, outro app)
+        public volatile string Hint = "";
+        readonly Queue<long> drops = new Queue<long>();
+        bool flapWarned;
         public double OutKbps;
         long statBytes, statAt;
 
@@ -48,6 +53,7 @@ namespace TapaDelay
         {
             Cursor = 0; DelayMs = 0; TargetMs = 0; pendingMs = -1;
             needJump = true; Drained = false;
+            lock (drops) { drops.Clear(); Hint = ""; flapWarned = false; }
         }
 
         public void RequestDelay(long ms)
@@ -92,6 +98,25 @@ namespace TapaDelay
             if (statAt > 0 && now > statAt && b >= statBytes) OutKbps = (b - statBytes) * 8.0 / (now - statAt);
             else OutKbps = 0;
             statBytes = b; statAt = now;
+            // ficou 3 min no ar sem cair: esquece as quedas antigas
+            if (Hint.Length > 0 && State == "live" && now - LiveSince > 180000)
+                lock (drops) { drops.Clear(); Hint = ""; flapWarned = false; }
+        }
+
+        /// Conta a queda. Devolve true se a plataforma esta caindo toda hora.
+        bool CountDrop(bool wasLive, string msg)
+        {
+            long now = Engine.Now;
+            string m = (msg ?? "").ToLowerInvariant();
+            bool keyInUse = m.Contains("badname") || m.Contains("already") || m.Contains("in use") || m.Contains("duplicate");
+            lock (drops)
+            {
+                if (wasLive && now - LiveSince < 90000) drops.Enqueue(now);
+                while (drops.Count > 0 && now - drops.Peek() > 180000) drops.Dequeue();
+                if (keyInUse || drops.Count >= 3)
+                    Hint = "Outra coisa parece estar usando a mesma chave da " + Name + " (um plugin de multistream no OBS, outro app ou outro PC). Deixe só o TapaDelay mandar pra ela.";
+                return Hint.Length > 0;
+            }
         }
 
         void Run()
@@ -109,6 +134,7 @@ namespace TapaDelay
                         return;
                     }
                     SetState("connecting", "Conectando…");
+                    bool reachedLive = false;
                     try
                     {
                         var c = RtmpConn.ConnectPublish(Url, key, 10000);
@@ -123,6 +149,7 @@ namespace TapaDelay
                         }
                         LiveSince = Engine.Now;
                         SetState("live", "Ao vivo");
+                        reachedLive = true;
                         backoff = 2000;
                         Pump(c);
                         if (Drained)
@@ -142,8 +169,17 @@ namespace TapaDelay
                     {
                         if (stopReq) break;
                         if (!eng.SessionActive) { SetState("off", "Desligado"); return; }
-                        SetState("error", "Conexão caiu: " + Simplify(ex) + " — tentando de novo");
-                        eng.Notify("error", Name + ": conexão caiu (" + Simplify(ex) + "). Reconectando…");
+                        if (CountDrop(reachedLive, ex.Message))
+                        {
+                            SetState("error", "Caindo toda hora: outra coisa pode estar usando a mesma chave");
+                            // avisa uma vez so, sem encher a tela de aviso no meio da live
+                            if (!flapWarned) { flapWarned = true; eng.Notify("warn", Name + ": " + Hint); }
+                        }
+                        else
+                        {
+                            SetState("error", "Conexão caiu: " + Simplify(ex) + " — tentando de novo");
+                            eng.Notify("error", Name + ": conexão caiu (" + Simplify(ex) + "). Reconectando…");
+                        }
                         stopEvent.WaitOne(backoff);
                         backoff = Math.Min(backoff * 2, 15000);
                     }

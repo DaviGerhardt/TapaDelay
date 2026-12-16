@@ -258,16 +258,23 @@
       else if (d.state === 'error') { bc = 'error'; bt = 'ERRO'; }
       var missing = d.state === 'off' && (!d.url || !(d.keySet || (d.id === 'twitch' && d.useObsKey)));
       if (!on && d.state !== 'connecting' && d.state !== 'error') { bc = missing ? 'warn' : ''; bt = missing ? (d.url ? 'FALTA A CHAVE' : 'FALTA O SERVIDOR') : 'AGUARDANDO'; }
+      // um plugin do OBS (Aitum...) manda pra mesma plataforma com a mesma chave
+      var clash = d.conflict && d.enabled && !on && d.state !== 'connecting' && !missing;
+      if (clash) { bc = 'warn'; bt = 'CONFLITO'; }
       b.className = 'badge ' + bc;
       setText(b, bt);
       card.classList.toggle('needs', missing);
       card.title = missing ? 'Clique pra configurar esta plataforma' : '';
       var txt;
-      if (on) txt = fmtRate(d.kbps) + ' · no ar há ' + fmtTime(d.liveFor).replace(/^00:/, '');
+      if (on && d.hint) txt = 'Caiu várias vezes: outra coisa pode estar usando a chave da ' + d.name;
+      else if (on) txt = fmtRate(d.kbps) + ' · no ar há ' + fmtTime(d.liveFor).replace(/^00:/, '');
       else if (missing) txt = 'Clique aqui pra colocar ' + (d.url ? 'a chave' : 'o servidor');
+      else if (clash) txt = d.conflict + ' também usa esta chave: tire a ' + d.name + ' de lá';
+      if (clash) card.title = 'Se o ' + d.conflict + ' ligar junto, a live da ' + d.name + ' fica reiniciando. Deixe só o TapaDelay mandar pra ela.';
       else if (d.state === 'off') txt = S.input.state === 'waiting' ? 'Entra no ar quando você iniciar no OBS' : d.text;
       else txt = d.text;
       setText($('.dest-text', card), txt);
+      if (on && d.hint) card.title = 'Veja se um plugin de multistream (Aitum…) ou outro app está mandando pra ' + d.name + ' com a mesma chave';
     });
   }
 
@@ -530,7 +537,11 @@
     setRow('ocKeyint', o.keyintOk ? 'ok' : 'bad', o.keyintOk ? (/advanced/i.test(o.mode) ? 'Certo: 2 s' : 'Modo Simples: o OBS já usa 2 s') : 'Hoje: ' + (o.keyintSec ? o.keyintSec + ' s' : 'automático') + '. Troque pra 2 em Saída');
     setRow('ocCodec', o.codecOk ? 'ok' : 'bad', o.codecOk ? encName(o.encoder) : encName(o.encoder) + ': troque pra H.264 em Saída');
     setRow('ocMulti', o.multitrack ? 'bad' : 'ok', o.multitrack ? 'Desmarque em Transmissão → Vídeo multifaixa' : 'Certo');
-    var all = o.serverOk && o.keyOk && o.keyintOk && o.codecOk && !o.multitrack;
+    // so aparece se tiver conflito: sem conflito, nada a mostrar
+    var clashes = (st.dests || []).filter(function (d) { return d.enabled && d.conflict; });
+    $('#ocPlugins').style.display = clashes.length ? '' : 'none';
+    if (clashes.length) setRow('ocPlugins', 'bad', clashes.map(function (d) { return d.conflict + ' tem a chave da ' + d.name; }).join(' · ') + '. Tire de lá: o TapaDelay já manda, com delay');
+    var all = o.serverOk && o.keyOk && o.keyintOk && o.codecOk && !o.multitrack && !clashes.length;
     var fixable = !o.serverOk || !o.keyintOk || o.multitrack;
     $('#obsCheck').classList.toggle('all-ok', all);
     $('#ocBadge').className = 'badge ' + (all ? 'ok' : 'warn');

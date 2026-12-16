@@ -16,14 +16,14 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("TapaDelay - by revmpt")]
 [assembly: AssemblyCompany("revmpt")]
 [assembly: AssemblyCopyright("revmpt")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace TapaDelay
 {
     static class Program
     {
-        public const string Version = "1.1.0";
+        public const string Version = "1.1.1";
 
         [STAThread]
         static void Main(string[] args)
@@ -90,6 +90,56 @@ namespace TapaDelay
 
         bool IsLive { get { return engine.SessionActive || engine.Publishing; } }
 
+        // ---------- plugin de multistream usando a mesma chave ----------
+        int scanTick;
+        bool lastObsRunning;
+        volatile bool scanning;
+        volatile Dictionary<string, string> conflicts = new Dictionary<string, string>();
+        string conflictSig = "";
+
+        /// Procura, em segundo plano, as chaves das plataformas na config dos plugins do OBS.
+        /// Le so arquivos pequenos; roda fora da live, a cada 30 s.
+        void ScanConflicts()
+        {
+            if (scanning) return;
+            scanning = true;
+            var plats = new List<PlatformCfg>(settings.Platforms);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var keys = new Dictionary<string, string>();
+                    string obsKey = null;
+                    foreach (var p in plats)
+                    {
+                        if (!p.Enabled) continue;
+                        string k;
+                        if (p.UseObsKey) { if (obsKey == null) obsKey = ObsConfig.ObsStreamKey(); k = obsKey; }
+                        else k = Settings.Unprotect(p.KeyEnc);
+                        if (!string.IsNullOrEmpty(k)) keys[p.Id] = k;
+                    }
+                    var found = ObsConfig.FindKeyConflicts(keys);
+                    conflicts = found;
+                    var parts = new List<string>();
+                    foreach (var kv in found) parts.Add(kv.Key + "=" + kv.Value);
+                    parts.Sort(StringComparer.Ordinal);
+                    string sig = string.Join(";", parts.ToArray());
+                    if (sig != conflictSig)
+                    {
+                        conflictSig = sig;
+                        foreach (var kv in found)
+                        {
+                            var p = plats.Find(x => x.Id == kv.Key);
+                            string n = p != null ? p.Name : kv.Key;
+                            engine.Notify("warn", kv.Value + " está configurado pra mandar pra " + n + " com a mesma chave. Se ele ligar junto, a live da " + n + " fica reiniciando: deixe só o TapaDelay mandar pra " + n + ".");
+                        }
+                    }
+                }
+                catch (Exception) { }
+                finally { scanning = false; }
+            });
+        }
+
         public bool Init()
         {
             ui = new WindowsFormsSynchronizationContext();
@@ -135,7 +185,15 @@ namespace TapaDelay
             {
                 foreach (var d in engine.Dests) d.UpdateStats();
                 // confere o OBS de tempos em tempos (le arquivos pequenos, nao abre live)
-                if (++obsTick % 2 == 0) obsStatus = ObsConfig.Check(settings.RtmpPort);
+                if (++obsTick % 2 == 0)
+                {
+                    obsStatus = ObsConfig.Check(settings.RtmpPort);
+                    // plugin de multistream com a mesma chave: so confere quando o OBS abre ou
+                    // fecha (e quando ele salva a config dos plugins), nunca em live
+                    bool run = obsStatus.Running;
+                    if (run != lastObsRunning) { lastObsRunning = run; if (!IsLive) ScanConflicts(); }
+                }
+                if (++scanTick == 5 && !IsLive) ScanConflicts(); // uma vez, logo depois de abrir
                 // atualizacao pronta: instala sozinha quando nao estiver em live
                 if (updater.Status == "ready" && !settings.DisableAutoUpdate && !IsLive) InstallUpdate();
                 // procura versao nova a cada 6 horas
@@ -421,6 +479,7 @@ namespace TapaDelay
                     string name = Str(b, "name"); if (!string.IsNullOrEmpty(name) && p.Id == "custom") p.Name = name.Trim();
                     SaveSettings();
                     ApplyPlatforms();
+                    if (!IsLive) ScanConflicts(); // chave nova: confere se algum plugin ja usa
                     return Ok();
                 }
                 case "/api/settings":
@@ -489,6 +548,8 @@ namespace TapaDelay
                     int step = Int(b, "step", -1);
                     if (step >= 0) settings.TutorialStep = step;
                     var dn = Bool(b, "done"); if (dn.HasValue) settings.TutorialDone = dn.Value;
+                    // fim do tutorial: confere os plugins na hora e avisa de novo se tiver conflito
+                    if (dn == true && !IsLive) { conflictSig = ""; ScanConflicts(); }
                     if (Bool(b, "reset") == true) { settings.TutorialDone = false; settings.TutorialStep = 0; }
                     SaveSettings();
                     return Ok();
@@ -542,6 +603,7 @@ namespace TapaDelay
             };
 
             var dests = new List<object>();
+            var cf = conflicts;
             lock (engine.Lock)
             {
                 foreach (var d in engine.Dests)
@@ -555,6 +617,7 @@ namespace TapaDelay
                         { "kbps", Math.Round(d.OutKbps) }, { "url", d.Url ?? "" },
                         { "keySet", p != null && !string.IsNullOrEmpty(p.KeyEnc) }, { "useObsKey", d.UseObsKey },
                         { "liveFor", d.State == "live" ? Math.Round((Engine.Now - d.LiveSince) / 1000.0) : 0 },
+                        { "conflict", cf.ContainsKey(d.Id) ? cf[d.Id] : "" }, { "hint", d.Hint },
                     });
                 }
             }
